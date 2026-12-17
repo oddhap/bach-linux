@@ -1,0 +1,69 @@
+#!/bin/sh
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
+mkdir -p /dev/pts; mount -t devpts devpts /dev/pts; mount -t tmpfs tmp /tmp
+mount -t configfs cfg /sys/kernel/config; mount -t pstore p /sys/fs/pstore 2>/dev/null
+mount -t debugfs d /sys/kernel/debug
+exec </dev/console >/dev/kmsg 2>&1
+echo "=== bach mainline initramfs: $(uname -a)"
+echo 8 > /proc/sys/kernel/printk
+# bachroot=<path on the LineageOS data partition> : boot that ext4 image file as root
+# bachroot=PARTLABEL=<name>                       : boot that ext4 partition as root
+BR=$(sed -n 's/.*bachroot=\([^ ]*\).*/\1/p' /proc/cmdline)
+if [ -n "$BR" ]; then
+  part() { for d in /sys/block/mmcblk0/mmcblk0p*; do grep -q "^PARTNAME=$1\$" $d/uevent && { echo /dev/$(basename $d); return; }; done; }
+  mkdir -p /mnt/data /newroot; OK=
+  case "$BR" in
+  PARTLABEL=*)
+    L=${BR#PARTLABEL=}
+    for i in $(seq 1 30); do D=$(part $L); [ -n "$D" ] && [ -b "$D" ] && break; sleep 1; done
+    [ -n "$D" ] && mount -t ext4 -o rw,noatime "$D" /newroot && [ -e /newroot/sbin/init ] && OK=1 ;;
+  *)
+    for i in $(seq 1 30); do U=$(part userdata); [ -n "$U" ] && [ -b "$U" ] && break; sleep 1; done
+    if [ -n "$U" ] && mount -t f2fs -o rw,noatime $U /mnt/data && [ -f "/mnt/data$BR" ] &&
+       mount -t ext4 -o loop,noatime "/mnt/data$BR" /newroot && [ -e /newroot/sbin/init ]; then
+      mkdir -p /newroot/mnt/android; mount --move /mnt/data /newroot/mnt/android; OK=1
+    fi ;;
+  esac
+  if [ -n "$OK" ]; then
+    # remoteprocs (ADSP, WCNSS) load firmware from /lib/firmware: let them finish before
+    # switch_root takes it away (seen: wcnss.b09 -ENOENT when root mounted fast)
+    for i in $(seq 1 50); do
+      W=; for r in /sys/class/remoteproc/*/state; do [ "$(cat $r)" = running ] || W=1; done
+      [ -z "$W" ] && break; sleep 0.2
+    done
+    echo "=== bachroot: switching to $BR"
+    for m in /sys/kernel/debug /sys/fs/pstore /sys/kernel/config /tmp /dev/pts; do umount $m 2>/dev/null; done
+    mount --move /dev /newroot/dev; mount --move /sys /newroot/sys; mount --move /proc /newroot/proc
+    exec switch_root /newroot /sbin/init
+  fi
+  echo "=== bachroot: $BR not usable, staying in initramfs"
+  umount /newroot 2>/dev/null; umount /mnt/data 2>/dev/null
+fi
+ip link set lo up
+G=/sys/kernel/config/usb_gadget/g; mkdir $G; cd $G
+echo 0xef > bDeviceClass; echo 2 > bDeviceSubClass; echo 1 > bDeviceProtocol; echo 0x1d6b > idVendor; echo 0x0104 > idProduct
+mkdir -p strings/0x409 configs/c.1/strings/0x409
+echo bach-mainline > strings/0x409/product; echo Huawei > strings/0x409/manufacturer; echo bach > strings/0x409/serialnumber
+mkdir functions/ncm.usb0 functions/acm.0
+echo 02:11:22:33:44:01 > functions/ncm.usb0/dev_addr; echo 02:11:22:33:44:02 > functions/ncm.usb0/host_addr
+ln -s functions/ncm.usb0 configs/c.1/; ln -s functions/acm.0 configs/c.1/
+cd /
+( n=0; while [ $n -lt 120 ]; do U=$(ls /sys/class/udc 2>/dev/null | head -1); if [ -n "$U" ]; then echo $U > $G/UDC && break; fi; sleep 1; n=$((n+1)); done
+  echo "=== UDC: $(cat $G/UDC)"
+  ip addr add 172.16.42.1/24 dev usb0; ip link set usb0 up
+  printf 'start 172.16.42.2\nend 172.16.42.10\ninterface usb0\noption subnet 255.255.255.0\noption lease 3600\n' > /tmp/udhcpd.conf; mkdir -p /var/lib/misc; touch /var/lib/misc/udhcpd.leases
+  busybox-extras udhcpd /tmp/udhcpd.conf
+  busybox-extras telnetd -l /bin/sh -F & 
+  while :; do getty -n -L -l /bin/sh 115200 ttyGS0 vt100; sleep 1; done ) &
+( # hardware watchdog is petted only while a USB host is configured, or for the first 150 s
+  for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /dev/watchdog0 ] && break; sleep 1; done
+  exec 9>/dev/watchdog0 || exit; n=0; miss=0
+  while :; do echo -n w >&9; sleep 5; n=$((n+5))
+    if grep -q configured /sys/class/udc/*/state 2>/dev/null; then miss=0; else miss=$((miss+5)); fi
+    if [ $n -ge ${MAXUP:-420} ] && [ ! -e /tmp/keep ] || { [ $n -ge 150 ] && [ $miss -ge 120 ]; }; then echo "=== timeout or no USB host, rebooting"; cat /sys/kernel/debug/devices_deferred; sync; sleep 1; reboot -f; fi
+  done ) &
+( sh /etc/macs.sh ) &
+( sh /etc/jackd.sh ) &
+( sleep 25; echo "=== devices"; ls /sys/class/drm /sys/class/graphics /sys/class/input /sys/class/udc /sys/class/net 2>&1 | tr '\n' ' '; cat /proc/partitions | grep -E 'mmcblk0$'; cat /sys/kernel/debug/devices_deferred 2>/dev/null ) &
+while :; do setsid sh -c 'exec sh -i </dev/tty1 >/dev/tty1 2>&1'; sleep 2; done

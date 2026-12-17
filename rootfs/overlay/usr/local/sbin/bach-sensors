@@ -1,0 +1,93 @@
+#!/usr/bin/python3 -I
+# bach: the sensors sit on an I2C bus that belongs to the ADSP (Linux access
+# hangs the SoC), so read them from the ADSP Sensor Manager (SMGR, QMI service
+# 256 over QRTR) and expose the accelerometer as an input device with
+# INPUT_PROP_ACCELEROMETER, which iio-sensor-proxy reads (1 unit = 1/256 g).
+# The ambient light (BH1745, lux) goes to /run/bach/lux for bach-autobrightness.
+# Needs /lib/firmware/qcom/sensors/sns.reg (copy of persist sensors/sns.reg).
+import fcntl, os, socket, struct, sys, time
+
+SMGR_SVC, BUF_REQ, BUF_IND = 256, 0x21, 0x22
+ACCEL, RATE_HZ = 0, 5
+LIGHT, LIGHT_HZ = 40, 2       # PROX_LIGHT, secondary data type = lux
+G = 9.80665
+
+def tl(t, v): return struct.pack("<BH", t, len(v)) + v
+def tlvs(b):
+    o, r = 0, {}
+    while o + 3 <= len(b):
+        t, l = struct.unpack_from("<BH", b, o); r[t] = b[o + 3:o + 3 + l]; o += 3 + l
+    return r
+
+def find_service():
+    # QRTR name service lookup (NEW_LOOKUP=10 -> NEW_SERVER=4 ..., all-zero = end);
+    # prefer the ADSP (node 5) instance over the modem one
+    s = socket.socket(42, socket.SOCK_DGRAM); s.settimeout(2)
+    s.sendto(struct.pack("<IIIII", 10, SMGR_SVC, 0, 0, 0), (s.getsockname()[0], 0xfffffffe))
+    found = []
+    try:
+        while True:
+            d, _ = s.recvfrom(256)
+            typ, svc, ins, node, port = struct.unpack_from("<IIIII", d)
+            if typ != 4: continue
+            if svc == 0: break
+            if svc == SMGR_SVC: found.append((node, port))
+    except socket.timeout:
+        pass
+    finally:
+        s.close()
+    found.sort(key=lambda a: a[0] != 5)
+    return found[0] if found else None
+
+class Uinput:
+    def __init__(self):
+        self.f = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+        fcntl.ioctl(self.f, 0x40045564, 3)                 # UI_SET_EVBIT EV_ABS
+        for c in (0, 1, 2): fcntl.ioctl(self.f, 0x40045567, c)   # UI_SET_ABSBIT
+        fcntl.ioctl(self.f, 0x4004556e, 6)                 # UI_SET_PROPBIT ACCELEROMETER
+        for c in (0, 1, 2):                                # UI_ABS_SETUP
+            fcntl.ioctl(self.f, 0x401c5504, struct.pack("<HHiiiiii", c, 0, 0, -8192, 8192, 0, 0, 256))
+        name = b"bach ADSP accelerometer".ljust(80, b"\0")
+        fcntl.ioctl(self.f, 0x405c5503, struct.pack("<HHHH", 0x19, 0x12d1, 0x0001, 1) + name + b"\0" * 4)
+        fcntl.ioctl(self.f, 0x5501)                        # UI_DEV_CREATE
+    def report(self, x, y, z):
+        ev = b""
+        for c, v in ((0, x), (1, y), (2, z)): ev += struct.pack("<qqHHi", 0, 0, 3, c, v)
+        ev += struct.pack("<qqHHi", 0, 0, 0, 0, 0)
+        os.write(self.f, ev)
+
+def run(dev):
+    srv = find_service()
+    if not srv: return
+    s = socket.socket(42, socket.SOCK_DGRAM); s.settimeout(10)
+    def buffering(rid, sid, dtype, hz):
+        item = struct.pack("<BBBBHH", sid, dtype, 2, 0, hz, 0)   # recent sample, full cal
+        req = tl(1, bytes([rid])) + tl(2, b"\x01") + tl(3, struct.pack("<I", hz << 16)) + tl(4, b"\x01" + item)
+        s.sendto(struct.pack("<BHHH", 0, rid, BUF_REQ, len(req)) + req, srv)
+    buffering(1, ACCEL, 0, RATE_HZ)
+    buffering(2, LIGHT, 1, LIGHT_HZ)
+    os.makedirs("/run/bach", exist_ok=True)
+    k = 256.0 / G / 65536
+    while True:
+        d, _ = s.recvfrom(65536)
+        typ, _, mid, ln = struct.unpack_from("<BHHH", d)
+        if typ != 4 or mid != BUF_IND: continue
+        t = tlvs(d[7:7 + ln])
+        smp, rid = t.get(3), t.get(1, b"\0")[0]
+        if not smp or smp[0] < 1: continue
+        o = 1 + (smp[0] - 1) * 16          # last sample, Q16
+        d0, d1, d2 = struct.unpack_from("<iii", smp, o)
+        if rid == 1:
+            # m/s^2. Axes for the bach panel (native portrait), checked on the
+            # device: landscape with the front camera on top must read
+            # x = -1 g (iio-sensor-proxy "right-up"), face up z = +1 g.
+            dev.report(int(-d1 * k), int(-d0 * k), int(-d2 * k))
+        elif rid == 2:
+            with open("/run/bach/lux.tmp", "w") as f: f.write("%.1f\n" % (d0 / 65536))
+            os.replace("/run/bach/lux.tmp", "/run/bach/lux")
+
+dev = Uinput()
+while True:
+    try: run(dev)
+    except Exception as e: print("bach-sensors:", e, file=sys.stderr, flush=True)
+    time.sleep(5)

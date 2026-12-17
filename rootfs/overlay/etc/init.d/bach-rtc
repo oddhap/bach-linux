@@ -1,0 +1,23 @@
+#!/sbin/openrc-run
+description="Keep the wall clock across boots via an RTC offset"
+pidfile=/run/bach-rtc.pid
+
+depend() {
+	after hwclock
+	before chronyd
+	need localmount
+}
+
+start() {
+	ebegin "Restoring clock from RTC offset"
+	/usr/local/sbin/bach-rtc restore
+	start-stop-daemon -S -b -m -p $pidfile -x /usr/local/sbin/bach-rtc -- loop
+	eend 0
+}
+
+stop() {
+	ebegin "Saving RTC offset"
+	start-stop-daemon -K -p $pidfile >/dev/null 2>&1
+	/usr/local/sbin/bach-rtc save
+	eend 0
+}

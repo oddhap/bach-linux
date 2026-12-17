@@ -1,0 +1,6 @@
+#!/sbin/openrc-run
+description="bach: route audio to speakers or headphones with the jack"
+command=/usr/local/sbin/bach-jack
+command_background=yes
+pidfile=/run/bach-jack.pid
+depend() { need localmount; after alsa; }

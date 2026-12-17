@@ -1,0 +1,53 @@
+#!/usr/bin/python3 -I
+# bach: automatic screen brightness from the ambient light sensor.
+# Reads lux from /run/bach/lux (written by bach-sensors) and sets the
+# brightness through Plasma (org.kde.ScreenBrightness), so the slider follows.
+# Moving the slider yourself shifts the curve by that much (kept across
+# light changes). Off: create ~/.config/bach-autobrightness-off
+import math, os, subprocess, time
+
+LUX = "/run/bach/lux"
+OFF = os.path.expanduser("~/.config/bach-autobrightness-off")
+DEST = ["--dest=org.kde.ScreenBrightness", "/org/kde/ScreenBrightness/display0"]
+IFACE = "org.kde.ScreenBrightness.Display"
+
+def dbus(*args):
+    r = subprocess.run(["dbus-send", "--session", "--print-reply"] + DEST + list(args),
+                       capture_output=True, text=True, timeout=5)
+    return r.stdout if r.returncode == 0 else None
+
+def prop(name):
+    out = dbus("org.freedesktop.DBus.Properties.Get", "string:" + IFACE, "string:" + name)
+    return int(out.split()[-1]) if out else None
+
+def curve(lux):
+    # percent: 0 lux -> 8 %, 10 -> 30 %, 100 -> 52 %, 1000 -> 74 %, 10000 -> 96 %
+    return 8 + 22 * math.log10(max(lux, 0) + 1)
+
+def read_lux():
+    try: return float(open(LUX).read())
+    except (OSError, ValueError): return None
+
+hist, offset, last_set = [], 0.0, None
+while True:
+    time.sleep(1)
+    if os.path.exists(OFF): last_set = None; continue
+    lux = read_lux()
+    if lux is None: continue
+    hist = (hist + [lux])[-5:]
+    lux = sorted(hist)[len(hist) // 2]               # median of the last 5 s
+    mx, cur = prop("MaxBrightness"), prop("Brightness")
+    if not mx or cur is None or cur == 0: continue    # no display or screen off
+    pct = cur * 100.0 / mx
+    if last_set is not None and abs(cur - last_set) > mx // 100:
+        # someone else (the user, or the idle dimming) changed it: follow that
+        offset = max(-60.0, min(60.0, pct - curve(lux)))
+        last_set = cur
+        continue
+    target = max(2.0, min(100.0, curve(lux) + offset))
+    if last_set is None or abs(target - pct) >= 3:
+        # step at most 10 % per second so changes are gentle
+        step = max(-10.0, min(10.0, target - pct)) if last_set is not None else target - pct
+        val = int(round((pct + step) * mx / 100))
+        if dbus(IFACE + ".SetBrightness", "int32:%d" % val, "uint32:1") is not None:
+            last_set = val

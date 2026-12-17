@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+#include <skeleton64.dtsi>
+#include <lk2nd.dtsi>
+
+/ {
+	qcom,msm-id = <QCOM_ID_MSM8940 0>;
+	qcom,board-id = <0x1f65 0x00>;
+};
+
+&lk2nd {
+	model = "Huawei MediaPad M3 Lite 10 (BAH-W09)";
+	compatible = "huawei,bach";
+
+	lk2nd,dtb-files = "msm8940-huawei-bach";
+
+	panel {
+		compatible = "huawei,bach-panel", "lk2nd,panel";
+
+		lcdkit_bah_w09_va_inx_nt51021_10p1_1200p_video {
+			compatible = "huawei,bach-nt51021";
+		};
+	};
+};

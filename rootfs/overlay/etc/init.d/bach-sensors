@@ -1,0 +1,8 @@
+#!/sbin/openrc-run
+description="bach: ADSP accelerometer -> input device for iio-sensor-proxy"
+command=/usr/local/sbin/bach-sensors
+command_background=yes
+pidfile=/run/bach-sensors.pid
+output_log=/var/log/bach-sensors.log
+error_log=/var/log/bach-sensors.log
+depend() { before iio-sensor-proxy; after localmount; }

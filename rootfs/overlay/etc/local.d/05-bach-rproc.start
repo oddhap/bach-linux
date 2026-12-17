@@ -1,0 +1,7 @@
+#!/bin/sh
+# safety net: a remoteproc (ADSP / WCNSS Wi-Fi+BT) whose firmware load raced the
+# switch to the root filesystem stays offline; start it again from here
+for r in /sys/class/remoteproc/*; do
+  [ "$(cat $r/state 2>/dev/null)" = offline ] && echo start > $r/state 2>/dev/null
+done
+exit 0

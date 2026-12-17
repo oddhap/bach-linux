@@ -1,0 +1,54 @@
+#!/bin/sh
+# bach: follow the headphone jack. Sets the q6/WCD routing (root) and makes the
+# matching PipeWire sink the default for the desktop user.
+U=user; UID_=$(id -u $U); RT=/run/user/$UID_
+J="iface=CARD,name=Headphone Jack"
+C="amixer -q -c0 cset"
+state() { amixer -c0 cget "$J" 2>/dev/null | sed -n 's/^  : values=//p'; }
+asuser() { su $U -s /bin/sh -c "XDG_RUNTIME_DIR=$RT $*"; }
+
+hp() {	# q6routing drops a backend's DAPM path only when its mixer goes 1 -> 0
+	$C name='QUIN_MI2S_RX Audio Mixer MultiMedia1' 1
+	$C name='QUIN_MI2S_RX Audio Mixer MultiMedia1' 0
+	$C name='QUAT_MI2S_RX Audio Mixer MultiMedia3' 1
+	$C name='QUAT_MI2S_RX Audio Mixer MultiMedia3' 0
+	$C name='PRI_MI2S_RX Audio Mixer MultiMedia1' 1
+	$C name='RX1 MIX1 INP1' RX1; $C name='RX2 MIX1 INP1' RX2; $C name='RDAC2 MUX' RX2
+	$C name='HPHL' 1; $C name='HPHR' 1
+	$C name='RX1 Digital Volume' 64; $C name='RX2 Digital Volume' 64
+}
+spk() {
+	$C name='PRI_MI2S_RX Audio Mixer MultiMedia1' 1
+	$C name='PRI_MI2S_RX Audio Mixer MultiMedia1' 0
+	$C name='QUIN_MI2S_RX Audio Mixer MultiMedia1' 1
+	$C name='QUAT_MI2S_RX Audio Mixer MultiMedia3' 1
+}
+setsink() {	# wait for the user's PipeWire, then select the sink by name
+	for i in $(seq 1 300); do
+		asuser "wpctl status" 2>/dev/null | grep -q "$2" && break; sleep 2
+	done
+	# first run: start low. Speakers 50 % (-18 dB; with the -6 dB cap in
+	# asound.conf a -6 dB tone was fine for the user), headphones 30 %
+	if [ ! -e /var/lib/bach/audio-init ]; then
+		for nv in bach_headphones:0.30 bach_speakers:0.50; do
+			asuser "pw-metadata -n default 0 default.configured.audio.sink '{ \"name\": \"${nv%:*}\" }' Spa:String:JSON" >/dev/null 2>&1
+			sleep 1; asuser "wpctl set-volume @DEFAULT_AUDIO_SINK@ ${nv#*:}" 2>/dev/null
+		done
+		mkdir -p /var/lib/bach; touch /var/lib/bach/audio-init
+	fi
+	asuser "pw-metadata -n default 0 default.configured.audio.sink '{ \"name\": \"$1\" }' Spa:String:JSON" >/dev/null 2>&1
+}
+
+i=0; while [ -z "$(state)" ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done
+last=
+apply() {
+	s=$(state)
+	[ -z "$s" ] || [ "$s" = "$last" ] && return
+	last=$s
+	if [ "$s" = on ]; then hp; setsink bach_headphones Hodetelefoner
+	else spk; setsink bach_speakers Høyttalere; fi
+	logger -t bach-jack "headphone jack $s"
+}
+apply
+# poll: "amixer events" through a pipe missed the jack change here
+while sleep 1; do apply; done

@@ -1,0 +1,9 @@
+#!/bin/sh
+# USB gadget bring-up loop, started by /etc/local.d/10-bach-usb.start
+G=/sys/kernel/config/usb_gadget/g
+for i in $(seq 1 60); do U=$(ls /sys/class/udc 2>/dev/null | head -1); [ -n "$U" ] && { echo $U > $G/UDC 2>/dev/null; break; }; sleep 1; done
+  ip addr add 172.16.42.1/24 dev usb0 2>/dev/null; ip link set usb0 up
+  printf 'start 172.16.42.2\nend 172.16.42.10\ninterface usb0\noption subnet 255.255.255.0\noption lease 3600\n' > /run/udhcpd.conf; mkdir -p /var/lib/misc; touch /var/lib/misc/udhcpd.leases
+  busybox-extras udhcpd /run/udhcpd.conf
+  busybox-extras telnetd -l /bin/sh
+  while :; do getty -n -L -l /bin/sh 115200 ttyGS0 vt100; sleep 1; done

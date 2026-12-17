@@ -1,0 +1,4 @@
+#!/bin/sh
+# chronyd resolves its pool only at start; restart it when a connection comes up
+[ "$2" = "up" ] || [ "$2" = "connectivity-change" ] || exit 0
+rc-service chronyd --ifstarted restart >/dev/null 2>&1 || rc-service chronyd start >/dev/null 2>&1

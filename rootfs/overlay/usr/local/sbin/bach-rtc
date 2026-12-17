@@ -1,0 +1,29 @@
+#!/bin/sh
+# The PMIC RTC keeps counting while the tablet is off, but Linux cannot set
+# it (it starts from 1970). Keep the difference to real time in a file, like
+# Android's time daemon: "save" stores it, "restore" sets the clock from it.
+F=/var/lib/bach/rtc-offset
+RTC=/sys/class/rtc/rtc0/since_epoch
+
+case "$1" in
+restore)
+	[ -r "$F" ] && [ -r "$RTC" ] || exit 0
+	off=$(cat "$F"); rtc=$(cat "$RTC")
+	date -u -s "@$((rtc + off))" >/dev/null
+	;;
+save)
+	[ -r "$RTC" ] || exit 0
+	now=$(date +%s)
+	# only once the clock is real (after NTP or a restore)
+	[ "$now" -gt 1700000000 ] || exit 0
+	mkdir -p "${F%/*}"
+	echo $((now - $(cat "$RTC"))) > "$F.new" && mv "$F.new" "$F"
+	;;
+loop)
+	# save every 15 min while synced, so a crash loses little
+	while sleep 900; do
+		chronyc -n tracking 2>/dev/null | grep -q "Leap status *: Normal" &&
+			"$0" save
+	done
+	;;
+esac

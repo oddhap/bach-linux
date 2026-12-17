@@ -1,0 +1,17 @@
+#!/bin/sh
+# bach debug link: USB NCM (172.16.42.1) + ACM serial root shell, as in the initramfs
+grep -q configfs /proc/mounts || mount -t configfs cfg /sys/kernel/config
+G=/sys/kernel/config/usb_gadget/g
+if [ ! -d $G ]; then
+mkdir $G; cd $G
+echo 0xef > bDeviceClass; echo 2 > bDeviceSubClass; echo 1 > bDeviceProtocol; echo 0x1d6b > idVendor; echo 0x0104 > idProduct
+mkdir -p strings/0x409 configs/c.1/strings/0x409
+echo bach-mainline > strings/0x409/product; echo Huawei > strings/0x409/manufacturer; echo bach > strings/0x409/serialnumber
+mkdir functions/ncm.usb0 functions/acm.0
+echo 02:11:22:33:44:01 > functions/ncm.usb0/dev_addr; echo 02:11:22:33:44:02 > functions/ncm.usb0/host_addr
+ln -s functions/ncm.usb0 configs/c.1/; ln -s functions/acm.0 configs/c.1/
+cd /
+fi
+# detached, so it does not hold the OpenRC lock of the local service
+start-stop-daemon -S -b -m -p /run/bach-usb.pid -x /bin/sh -- /usr/local/sbin/bach-usb-loop
+

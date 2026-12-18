@@ -15,11 +15,13 @@ Works: display, touch, GPU (freedreno), Wi-Fi, Bluetooth, speakers (4x
 TAS2560) and headphones with automatic jack switching, s2idle suspend with
 power key wake, auto-rotation and ambient light (via the ADSP sensor
 manager), automatic brightness, charging with the charge LED, wall clock kept
-across boots.
+across boots, CPU idle states in both clusters, zram swap.
 
 Not done: microphones and headset buttons (untested), suspend power draw
 (unmeasured), wall charger detection (only tested on a computer port),
-cameras, fingerprint reader, compass.
+cameras, fingerprint reader, compass. Wi-Fi receive on 5 GHz is very slow
+(1-2 Mbit/s, wcn36xx); 2.4 GHz works (40-50 Mbit/s), so lock the connection
+to it: `nmcli con modify <name> 802-11-wireless.band bg`.
 
 ## Layout
 
@@ -54,8 +56,17 @@ cameras, fingerprint reader, compass.
   `/var/lib/bach/rtc-offset` and applied at boot.
 - `etc/local.d/`: start the remoteprocs, USB gadget network (debug telnet on
   172.16.42.1), Wi-Fi/BT MAC addresses from the device's own oeminfo.
+- `usr/share/deviceinfo/deviceinfo`: minimal pmOS deviceinfo, needed by
+  `postmarketos-zram-swap` (and other pmOS scripts).
 - `etc/NetworkManager/`: keep MAC addresses, leave `usb0` alone, restart
   chrony when a connection comes up.
+
+## Kernel modules
+
+The kernel is mostly built in. After changing the kernel config, copy
+`modules.builtin` and `modules.builtin.modinfo` from the build directory to
+`/lib/modules/<release>/` on the device and run `depmod -a`; otherwise
+`modprobe` of a built-in driver (e.g. zram) fails.
 
 ## Boot chain
 

@@ -1,0 +1,10 @@
+# Minimal postmarketOS deviceinfo for bach (not an official pmOS port: the
+# kernel, initramfs and boot image are built outside pmOS). Used by
+# postmarketos-zram-swap and other pmOS scripts via source_deviceinfo.
+deviceinfo_format_version="0"
+deviceinfo_name="Huawei MediaPad M3 Lite 10 Wi-Fi (BAH-W09)"
+deviceinfo_manufacturer="Huawei"
+deviceinfo_codename="huawei-bach"
+deviceinfo_year="2017"
+deviceinfo_arch="aarch64"
+deviceinfo_chassis="tablet"
